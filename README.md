@@ -1,169 +1,102 @@
-# WireDeck Monorepo
+﻿# WireDeck
 
-## О проекте
+AI-управляемая система обработки финансовых новостей с публикацией в Telegram-канал. онорепозиторий с бэкендом на NestJS/Node.js, фронтендом-админкой на Next.js и Docker-инфраструктурой.
 
-**WireDeck** — AI-управляемая система обработки финансовых новостей.
+## то делает проект
 
-**Telegram** является центральной платформой доставки контента.
+Система собирает финансовые новости из RSS-источников, пропускает их через пайплайн обработки (дедупликация, -анализ, перевод, модерация) и публикует одобренные материалы в Telegram-канал. дмин-панель позволяет вручную запускать пайплайн, модерировать посты и настраивать уровни надёжности источников.
 
-Финальный бизнес-пайплайн (фактический, реализован):
+## сновные компоненты
+
+| омпонент | тветственность |
+|-----------|-----------------|
+| `apps/backend` | NestJS/Node.js API. риём RSS, дедупликация, -обработка, перевод, модерация, публикация в Telegram. BullMQ для очередей задач, Prometheus `/metrics` для мониторинга, Sentry для отслеживания ошибок. |
+| `apps/frontend` | Next.js админ-панель (App Router). ашборд, ручной запуск пайплайна, модерация постов, просмотр очереди. |
+| `infra/docker` | Docker Compose: PostgreSQL, Redis, бэкенд, фронтенд, стек мониторинга (Prometheus, Grafana, Loki). |
+
+## Технологический стек
+
+- **Backend:** NestJS, Node.js, TypeScript, BullMQ, PostgreSQL, Redis, Telegram Bot API
+- **Frontend:** Next.js, React, TypeScript
+- **нфраструктура:** Docker, Docker Compose, Prometheus, Grafana, Loki, Sentry
+- **Языки:** TypeScript, JavaScript
+
+## рхитектура высокого уровня
 
 ```
-Sources (RSS)
-→ Collectors
-→ Ingestion + Deduplication      (status: raw)
-→ AI Processing                  (raw → processed)
-→ Translation                    (processed → queued; translatedText пишется сразу)
-→ Moderation                     (queued → approved / rejected)
-→ Publishing                     (approved → published)
-→ Telegram channel
+Sources (RSS) → Collectors → Ingestion + Deduplication (raw)
+                                     → AI Processing (raw → processed)
+                                     → Translation (processed → queued)
+                                     → Moderation (queued → approved / rejected)
+                                     → Publishing (approved → published → Telegram)
 ```
 
-Ключевые решения:
-- **Telegram-centric**: Telegram — единственный канал публикации.
-- **EN default**: `TRANSLATION_TARGET_LANGUAGE=en`; модель `sourceLanguage → translatedText`.
-- Основной status flow: `raw → processed → queued → approved → published`
-  (статус `translated` существует в enum, но в pipeline после перевода ставится `queued`).
-- Content Enrichment **не реализован и не входит в текущий roadmap**.
+аждый тик планировщика создаёт BullMQ-задачу с фиксированным jobId. сли предыдущий прогон ещё активен — новый тик пропускается, что предотвращает дублирование публикаций.
 
-## Структура
-- `apps/backend`: NestJS/Node.js API (+BullMQ pipeline, Prometheus `/metrics`, Sentry)
-- `apps/frontend`: Next.js Admin Panel (App Router, BFF через Route Handlers `/api/admin/*`)
-- `infra/docker`: Конфиги для локального деплоя + monitoring stack
+## онфигурация и переменные окружения
 
-## Запуск
+Скопируйте `.env.example` в `.env` и заполните реальные значения перед запуском:
 
-### Локальная разработка (без Docker)
 ```bash
-cp .env.example .env   # заполнить DB_PASSWORD, INGESTION_TOKEN и ключи провайдеров
+cp .env.example .env
+```
+
+лючевые переменные:
+
+- `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_NAME` — подключение к PostgreSQL
+- `REDIS_HOST`, `REDIS_PORT` — подключение к Redis для BullMQ
+- `PORT` — порт бэкенда (по умолчанию 3000)
+- `NODE_ENV` — режим работы (development/production)
+- `SENTRY_DSN` — DSN для отслеживания ошибок в Sentry
+- `MODERATION_MODE` — режим модерации: `auto`, `hybrid`, `manual`
+- `MODERATION_AUTO_IMPORTANCE_MIN` — порог важности для автопубликации (0..1)
+- `LOG_LEVEL` — уровень логирования (error, warn, info, http, verbose, debug, silly)
+
+## становка и запуск
+
+### С Docker Compose (рекомендуется)
+
+```bash
+cp .env.example .env
+# отредактируйте .env, задав реальные пароли и настройки
+docker compose up -d
+```
+
+экенд будет доступен на `http://localhost:3000`, фронтенд на `http://localhost:3001`.
+
+### ез Docker
+
+```bash
+cp .env.example .env
 npm install
 npm run dev
 ```
-- Backend: http://localhost:3000
-- Frontend: http://localhost:3001
 
-### Docker (полный стек)
-```bash
-cp .env.example .env   # обязательно заполнить DB_* и секреты
-npm install
-docker compose up -d
-```
-Поднимает PostgreSQL, Redis, Backend (3000), Frontend (3001).
+## оги и мониторинг
 
-**Production/VPS:** см. `docs/DEPLOY.md` — reverse-proxy + TLS (Caddy),
-ports policy, secrets checklist, Postgres backup/restore, update flow.
+- оги бэкенда: `docker compose logs -f backend`
+- етрики Prometheus: `http://localhost:9090` (внутри Docker-сети)
+- Grafana: `http://localhost:3002` (требует настройки в compose)
+- шибки отправляются в Sentry (если задан `SENTRY_DSN`)
 
-### Docker Compose (отдельные команды)
-```bash
-npm run docker:up       # docker compose -f compose.yaml up -d
-npm run docker:down     # docker compose -f compose.yaml down
-npm run docker:build    # docker compose -f compose.yaml build
-```
+## странение неисправностей
 
-## Контентные источники (RSS)
+| Симптом | озможная причина | ействие |
+|---------|-------------------|----------|
+| анал «молчит» | `MODERATION_MODE` не `auto`, или очередь модерации пуста | роверьте настройки в админке и переменные окружения |
+| убли публикаций | роблема с BullMQ дедупликацией | бедитесь, что Redis доступен и jobId формируются корректно |
+| шибки 503 от бэкенда | PostgreSQL или Redis недоступны | роверьте `docker compose logs postgres` и `docker compose logs redis` |
+| осты не переводятся | `TRANSLATION_TARGET_LANGUAGE` или ключ  не заданы | роверьте `.env` и настройки -провайдера |
 
-Входной поток новостей задаётся только через env `RSS_FEEDS` (стандартные URL RSS 2.0/Atom, через запятую). Код не содержит хардкод-списков.
+## звестные ограничения и статус
 
-**Pragmatic default pack** (business / markets, EN) — в `.env.example`:
-- Reuters Agency — Business
-- CNBC — Top News
-- CNBC — Markets
-- MarketWatch — Top Stories
-- Yahoo Finance — News
-- Investing.com — Economy News
-- CoinDesk — Crypto News
-- BBC — Business
+- Content Enrichment не реализован и не в roadmap
+- Twitter/X коллектор выключен без `TWITTER_API_KEY` (нулевые расходы, никаких вызовов к вендору)
+- ремиум-источники (WSJ, FT, Bloomberg) часто возвращают 403 или paywall
+- Статус: активный проект, развивается спринтами
 
-**Как добавить свои фиды:**
-```bash
-RSS_FEEDS="https://example.com/feed.xml, https://other.com/rss"
-```
-- Коллектор отбрасывает невалидные (`не http(s)`) и дубликаты URL с warn-логом; один упавший фид не прерывает сбор остальных.
-- Если URL содержит `&` — оборачивайте значение `RSS_FEEDS` в кавычки (в shell/compose).
-- Дедупликация новостей между фидами выполняется уже на уровне ingestion (по `hash`), поэтому пересечения в разных фидах не порождают дублей.
+## езопасность
 
-## Режим ежедневной работы (runbook)
-
-Спринт 18: операционные дефолты для автономной работы без ручного trigger.
-
-### 1. Как включить scheduler
-
-По умолчанию `SCHEDULER_ENABLED=false` (безопасно — pipeline не стартует сам). Чтобы включить ежедневные автоматические запуски:
-
-```bash
-# в .env раскомментируйте recommended daily-operation block
-SCHEDULER_ENABLED=true
-PIPELINE_INTERVAL_MS=3600000   # 1 час
-PIPELINE_BATCH_LIMIT=10
-MODERATION_MODE=hybrid
-MODERATION_AUTO_IMPORTANCE_MIN=0.6
-
-docker compose up -d            # пересоздаст backend с новым env
-```
-
-Проверить, что scheduler реально включён:
-```bash
-docker compose logs -f backend | grep Scheduler
-# → "Scheduler enabled, interval: 3600000ms"
-# → "Pipeline job enqueued" (на каждом тике)
-```
-
-### 2. Что делает каждый тик
-
-Полный pipeline: `RSS collection → Ingestion+dedup → AI processing → Translation → Moderation (по MODERATION_MODE) → Publishing → Telegram`.
-
-### 3. Дедупликация jobId (нет параллельных прогонов)
-
-Каждый тик посылает BullMQ job с фиксированным `jobId`. Если предыдущий прогон ещё выполняется (active/waiting/delayed) — новый тик пропускается:
-```
-→ "Pipeline job already active. Skipping duplicate enqueue."
-```
-Параллельные прогоны и двойные публикации исключены. Ручной «Run Pipeline» из админки использует тот же jobId и тоже дедуплицируется.
-
-### 4. Режимы модерации и риск «тишины»
-
-| MODERATION_MODE | Поведение публикации | Риск |
-|---|---|---|
-| `auto` | всё QUEUED публикуется само | канал полон, могут быть маловажные посты |
-| `hybrid` (реком.) | важные (`importance≥0.6`) сами, остальное — на ручную модерацию | непросмотренная очередь = пропущенные посты |
-| `manual` | ничего не публикуется без оператора | **если оператор не заходит — канал молчит** |
-
-> **Market impact (Sprint 22a):** WireDeck — инструмент рыночных сигналов, а не зеркало новостей.
-> Каждая новость оценивается AI по рыночной значимости (`impactScore` 0..1). Автопубликация (auto/hybrid)
-> требует прохождения порога `IMPACT_PUBLISH_MIN` (см. `.env.example`); низко-impact новости остаются
-> в очереди модерации. Поля `unconfirmed`/insider-источники всегда маркируются в посте «⚠️ НЕ ПОДТВЕРЖДЕНО».
-> WireDeck не даёт инвестиционных рекомендаций.
-
-### Source tiers (Sprint 22b)
-
-Каждому источнику при ingestion присваивается tier (1/2/3) из операторского конфига
-`source.tiers.json` (по образцу compliance-списков):
-
-1. `cp source.tiers.example.json source.tiers.json` и отредактируйте:
-   ```json
-   { "bySourceName": { "CNBC": 1, "Reuters": 1 }, "default": 2 }
-   ```
-2. `docker compose up -d` (файл читается при старте).
-3. Проверка: `docker compose logs backend | grep "Source tiers"`.
-
-Правила матчинга: ключ сравнивается с `feed.title` case-insensitive, сначала точно,
-затем как substring — короткий ключ `CNBC` матчит `CNBC: Top News & Analysis`.
-Tier 1 получает смягчённый порог автопубликации (`IMPACT_TIER1_MIN`, Sprint 22a).
-Критерии: **tier 1** — первоисточники макро/рынков (Reuters, CNBC, MarketWatch, WSJ);
-**tier 2** — полезный фон (Yahoo Finance, Investing.com, BBC Business, CoinDesk);
-**tier 3** — lifestyle/human-interest/спорт/мнения без цифр (в default не подключаются).
-Twitter watchlist (для Twitter/X коллектора) — `twitter.watchlist.example.json`.
-Коллектор **выключен без `TWITTER_API_KEY`** (zero spend, ни одного вызова vendor'у).
-Включение: дешёвый vendor (twitterapi.io / socialdata.tools, ~$0.15–0.30/1k tweets
-→ ~$1–4/мес при лимитах по умолчанию: 15 аккаунтов/тик, 500 запросов/день, circuit
-breaker при даунтайме vendor'а). Официальный X API ($100/мес), скрапинг, Nitter и
-realtime — не используются. Оценка ToS-риска third-party vendor'а — на операторе.
-
-В `manual`/`hybrid` неопубликованное висит в `/moderation` (badge в шапке). Если канал «молчит», проверьте в порядке: `SCHEDULER_ENABLED`, `MODERATION_MODE`, и не пустая ли очередь модерации.
-
-### 5. Операционка
-
-- **Логи:** `docker compose logs -f backend` (RssCollector / IngestionService / ModerationService / PublishingService — каждый пишет свой контекст и итоги прогона).
-- **Ручной trigger:** админка → Dashboard → **Run Pipeline** (или `curl -X POST -H 'x-ingestion-token: …' localhost:3000/pipeline/trigger`).
-- **Publish from admin:** `/moderation` → Approve (или напрямую `/news?status=approved` → **Publish**); на Dashboard есть кнопка **Publish pending** для всей очереди APPROVED.
-**Optional premium/аналитика** (часто 403/empty или paywall) — включать по необходимости: WSJ, FT, Bloomberg, Seeking Alpha.
+- айл `.env` не отслеживается в Git (добавлен в `.gitignore`)
+- `.env.example` содержит только имена переменных без реальных значений
+- `compliance.lists.json` и `twitter.watchlist.json` не попадают в репозиторий (только `.example` версии)
